@@ -1346,12 +1346,27 @@ function App() {
     });
 
     const forceThink = /^\/think\b/i.test(userMessage);
-    const needsThinking = forceThink || isCodey || userMessage.length > 1500;
+    const forceNoThink = /^\/nothink\b/i.test(userMessage);
+
+    const thinkMode = forceNoThink
+      ? "off"
+      : forceThink || isCodey || userMessage.length > 1500
+        ? "on"
+        : "auto";
+
+    const recentSceneText = messages
+      .filter(
+        (m) => m.text && !m.text.startsWith("*💭") && !m.text.startsWith("❌"),
+      )
+      .slice(-4)
+      .map((m) => m.text)
+      .join(" ");
+
     console.log(
       "⏱️ prep done:",
       (performance.now() - t0).toFixed(0),
-      "ms | thinking:",
-      needsThinking,
+      "ms | think mode:",
+      thinkMode,
     );
 
     let waitTimer = null;
@@ -1383,7 +1398,13 @@ function App() {
           model: OLLAMA_MODEL,
           messages: apiMessages,
           stream: true,
-          ...(needsThinking ? {} : { think: false }),
+          ...(thinkMode === "off" ? { think: false } : {}),
+          ...(thinkMode === "auto"
+            ? {
+                route_think: true,
+                router_context: recentSceneText.slice(-1500),
+              }
+            : {}),
           keep_alive: "1h",
           options: {
             num_ctx: 16384,
