@@ -131,6 +131,7 @@ const MessageBubble = React.memo(function MessageBubble({ msg, isMobile }) {
         maxWidth: isMobile ? "90%" : "75%",
         lineHeight: "1.6",
         fontSize: "15px",
+        textAlign: "left",
       }}
     >
       {msg.role === "ai" ? (
