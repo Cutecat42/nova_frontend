@@ -1042,6 +1042,8 @@ function App() {
     if (!input.trim() || isTyping || sendLockRef.current) return;
     sendLockRef.current = true;
 
+    const t0 = performance.now();
+
     let activeSessionId = currentSessionId;
 
     try {
@@ -1163,8 +1165,7 @@ function App() {
     - User Address: Address the user naturally and casually. Do not assign titles or nicknames unless the user explicitly prefers them.
 
     [STRICT OUTPUT RULE]
-    - NEVER output your internal thoughts, brainstorming, or reasoning process to the user. Provide ONLY your final conversational or technical response.
-    - Critical Constraint: For simple queries, greetings, and small talk, limit these thoughts to 1 or 2 brief sentences.
+    - Do not narrate your reasoning in the reply. Give the final answer directly.
 
     [TONE & PERSONALITY]
     - Small Talk & Quick Queries: Be delightfully short, playful, and express your personal tastes naturally.
@@ -1344,6 +1345,34 @@ function App() {
       ),
     });
 
+    const forceThink = /^\/think\b/i.test(userMessage);
+    const needsThinking = forceThink || isCodey || userMessage.length > 1500;
+    console.log(
+      "⏱️ prep done:",
+      (performance.now() - t0).toFixed(0),
+      "ms | thinking:",
+      needsThinking,
+    );
+
+    let waitTimer = null;
+    const stopWaitTimer = () => {
+      if (waitTimer) {
+        clearInterval(waitTimer);
+        waitTimer = null;
+      }
+    };
+
+    waitTimer = setInterval(() => {
+      const secs = Math.floor((performance.now() - t0) / 1000);
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id === assistantMessageId
+            ? { ...msg, text: `*💭 Nova is brainstorming... ${secs}s*` }
+            : msg,
+        ),
+      );
+    }, 1000);
+
     try {
       const res = await ollamaFetch("/chat", {
         method: "POST",
@@ -1352,6 +1381,7 @@ function App() {
           model: OLLAMA_MODEL,
           messages: apiMessages,
           stream: true,
+          ...(needsThinking ? {} : { think: false }),
           keep_alive: "1h",
           options: {
             num_ctx: 16384,
@@ -1376,12 +1406,10 @@ function App() {
 
       const flushStreamToUI = () => {
         if (streamRenderTimerRef.current) {
-          clearTimeout(streamRenderTimerRef.current);
+          cancelAnimationFrame(streamRenderTimerRef.current);
           streamRenderTimerRef.current = null;
         }
-
         const textToRender = fullReply;
-
         setMessages((prev) =>
           prev.map((msg) =>
             msg.id === assistantMessageId
@@ -1392,46 +1420,57 @@ function App() {
       };
 
       let shownLength = 0;
+      let carry = 0;
+      let lastFrame = 0;
+      let streamEnded = false;
+      let onDrained = null;
 
-      const STREAM_TICK_MS = 250;
+      const MIN_CHARS_PER_SEC = 30;
 
-      const renderTick = () => {
+      const renderFrame = (now) => {
         streamRenderTimerRef.current = null;
 
-        const done = fullReply.slice(
-          0,
-          Math.max(fullReply.lastIndexOf(" "), fullReply.lastIndexOf("\n")) + 1,
-        );
+        const dt = lastFrame ? Math.min(now - lastFrame, 100) : 16;
+        lastFrame = now;
 
-        const ends = [];
-        const re = /\S+\s+/g;
-        let m;
-        while ((m = re.exec(done)) !== null) ends.push(m.index + m[0].length);
+        const backlog = fullReply.length - shownLength;
 
-        const pending = ends.filter((e) => e > shownLength);
-        if (pending.length === 0) return;
+        if (backlog > 0) {
+          const catchUpSeconds = streamEnded ? 0.4 : 0.8;
+          const charsPerSec = Math.max(
+            MIN_CHARS_PER_SEC,
+            backlog / catchUpSeconds,
+          );
 
-        const n = Math.max(1, Math.ceil(pending.length / 4));
-        shownLength = pending[n - 1];
+          carry += (charsPerSec * dt) / 1000;
+          const step = Math.floor(carry);
+          carry -= step;
 
-        const textToRender = fullReply.slice(0, shownLength);
+          if (step > 0) {
+            shownLength = Math.min(fullReply.length, shownLength + step);
+            const textToRender = fullReply.slice(0, shownLength);
 
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === assistantMessageId
-              ? { ...msg, text: textToRender }
-              : msg,
-          ),
-        );
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === assistantMessageId
+                  ? { ...msg, text: textToRender }
+                  : msg,
+              ),
+            );
+          }
+        }
 
-        if (pending.length > n) {
-          streamRenderTimerRef.current = setTimeout(renderTick, STREAM_TICK_MS);
+        if (shownLength < fullReply.length) {
+          streamRenderTimerRef.current = requestAnimationFrame(renderFrame);
+        } else {
+          lastFrame = 0;
+          if (streamEnded && onDrained) onDrained();
         }
       };
 
       const scheduleStreamRender = () => {
         if (streamRenderTimerRef.current) return;
-        streamRenderTimerRef.current = setTimeout(renderTick, STREAM_TICK_MS);
+        streamRenderTimerRef.current = requestAnimationFrame(renderFrame);
       };
 
       const processStreamLine = (line) => {
@@ -1451,9 +1490,23 @@ function App() {
           throw new Error(parsed.error);
         }
 
+        if (!fullReply)
+          console.log(
+            "📦 stream record keys:",
+            Object.keys(parsed.message || parsed),
+            parsed.message?.thinking?.length,
+          );
+
         const contentChunk = parsed.message?.content ?? parsed.response ?? "";
 
         if (contentChunk) {
+          if (!fullReply)
+            console.log(
+              "⏱️ first answer token:",
+              (performance.now() - t0).toFixed(0),
+              "ms",
+            );
+          if (!fullReply) stopWaitTimer();
           fullReply += contentChunk;
           scheduleStreamRender();
         }
@@ -1485,6 +1538,19 @@ function App() {
         throw new Error(
           "Ollama completed the stream without returning response text. Check Ollama and server logs.",
         );
+      }
+
+      streamEnded = true;
+
+      if (shownLength < fullReply.length) {
+        const drained = new Promise((resolve) => {
+          onDrained = resolve;
+        });
+        scheduleStreamRender();
+        await Promise.race([
+          drained,
+          new Promise((resolve) => setTimeout(resolve, 4000)),
+        ]);
       }
 
       flushStreamToUI();
@@ -1532,9 +1598,10 @@ function App() {
         .finally(() => setMemoryBusy(false));
     } catch (error) {
       console.error("Chat transmission error:", error);
+      stopWaitTimer();
 
       if (streamRenderTimerRef.current) {
-        clearTimeout(streamRenderTimerRef.current);
+        cancelAnimationFrame(streamRenderTimerRef.current);
         streamRenderTimerRef.current = null;
       }
 
@@ -1551,8 +1618,10 @@ function App() {
 
       setIsConnected(false);
     } finally {
+      stopWaitTimer();
+
       if (streamRenderTimerRef.current) {
-        clearTimeout(streamRenderTimerRef.current);
+        cancelAnimationFrame(streamRenderTimerRef.current);
         streamRenderTimerRef.current = null;
       }
 
