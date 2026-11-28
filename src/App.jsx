@@ -1364,10 +1364,12 @@ function App() {
 
     waitTimer = setInterval(() => {
       const secs = Math.floor((performance.now() - t0) / 1000);
+      const label =
+        secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`;
       setMessages((prev) =>
         prev.map((msg) =>
           msg.id === assistantMessageId
-            ? { ...msg, text: `*💭 Nova is brainstorming... ${secs}s*` }
+            ? { ...msg, text: `*💭 Nova is brainstorming... ${label}*` }
             : msg,
         ),
       );
@@ -1490,12 +1492,13 @@ function App() {
           throw new Error(parsed.error);
         }
 
-        if (!fullReply)
-          console.log(
-            "📦 stream record keys:",
-            Object.keys(parsed.message || parsed),
-            parsed.message?.thinking?.length,
-          );
+        if (parsed.done) {
+          console.log("🏁 stream done:", {
+            reason: parsed.done_reason,
+            promptTokens: parsed.prompt_eval_count,
+            outputTokens: parsed.eval_count,
+          });
+        }
 
         const contentChunk = parsed.message?.content ?? parsed.response ?? "";
 
