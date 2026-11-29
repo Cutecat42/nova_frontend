@@ -1350,7 +1350,7 @@ function App() {
 
     const thinkMode = forceNoThink
       ? "off"
-      : forceThink || isCodey || userMessage.length > 1500
+      : forceThink || userMessage.length > 1500
         ? "on"
         : "auto";
 
@@ -1409,7 +1409,7 @@ function App() {
           use_tools: true,
           options: {
             num_ctx: 65536,
-            num_predict: 8192,
+            num_predict: 16384,
           },
         }),
       });
