@@ -1408,7 +1408,7 @@ function App() {
           keep_alive: "1h",
           use_tools: true,
           options: {
-            num_ctx: 16384,
+            num_ctx: 65536,
             num_predict: 8192,
           },
         }),
